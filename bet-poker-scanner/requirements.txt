@@ -1,0 +1,5 @@
+requests>=2.31.0
+web3>=6.0.0
+
+# On Ubuntu/Debian with system-managed Python (PEP 668), install with:
+#   pip3 install -r requirements.txt --break-system-packages

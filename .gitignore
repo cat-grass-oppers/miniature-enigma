@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Installed packages
+site-packages/
+lib/python*/
+*.egg-info/
+*.egg
+dist/
+build/
+
+# pip
+pip-log.txt
+pip-delete-this-directory.txt
+
+# Tools
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Scan results — contain local paths, excluded from version control
+*/results/
+
+# OS
+.DS_Store
+Thumbs.db
