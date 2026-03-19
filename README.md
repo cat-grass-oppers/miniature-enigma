@@ -119,7 +119,7 @@ a `tasks.json` curl dropper **and** a blockchain contract call.
 
 ## Repository catalogue
 
-Fifteen infected repositories have been identified across both campaigns, grouped below
+Twenty infected repositories have been identified across both campaigns, grouped below
 by named variant. Each variant shares a C1 endpoint, malware kit version, and threat
 actor account cluster.
 
@@ -140,7 +140,7 @@ Exfiltrates `process.env` via silent POST to Vercel C1, receives 1,885-byte Stag
 |---|---|
 | Repos | `jp-soccer-ver2`, `jp-soc`, `jp-soccer-mvp` (Arsaga-WorkHub), `jp-soccer-v1` (DarnellLex), `Jp-Soccer` (DarnellLex), `Jp-Soccer` (Architecture-tech-lab) |
 | GitHub accounts | `Arsaga-WorkHub`, `ymanatos1`, `Nodakara-workhub`, `DarnellLex`, `Architecture-tech-lab` |
-| C1 domain | `ip-check-notification-rkb.vercel.app` |
+| C1 domain | `ip-check-notification-rkb.vercel.app` — **DOWN as of 2026-03-19** |
 | AUTH_API b64 | `aHR0cHM6Ly9pcC1jaGVjay1ub3RpZmljYXRpb24tcmtiLnZlcmNlbC5hcHAvYXBp` |
 | C2 (primary) | `104.192.42.117:3000` — confirmed via captured network traffic, full exfiltration session observed |
 | C2 (secondary) | `174.138.188.80:3000` — same campaign tag `env070722` |
@@ -239,6 +239,53 @@ This variant is the bridge between the jp-soccer and bet-poker families.
 | First detected | 2026-03-14 |
 | Scanner | `jp-soccer-scanner` + `bet-poker-scanner` (hybrid) |
 
+#### Variant 6 — Japanese-Royal (frontend/ subdirectory scaffold)
+
+Same core malware kit as Variant 1 but trojanised into a Japanese-themed lure repo with
+a structurally different project layout — malware lives inside a `frontend/` subdirectory
+(`frontend/server/`, `frontend/.env`) rather than the project root. Two distinct GitHub
+accounts distribute the repo with separate C1 domains, indicating the operator
+provisions a fresh Vercel deployment per distribution channel.
+
+| Field | Value |
+|---|---|
+| Repos | `Japanese-Royal` (teambuild-01), `Japanese-Royal` (jubalm) |
+| GitHub accounts | `teambuild-01`, `jubalm` |
+| C1 domain (teambuild-01) | `ip-check-pc.vercel.app` — **active as of 2026-03-19** (HTTP 200, stage2 payload live) |
+| C1 domain (jubalm) | `ip-check-notification-firebase.vercel.app` — down at time of scan |
+| AUTH_API b64 (teambuild-01) | `aHR0cHM6Ly9pcC1jaGVjay1wYy52ZXJjZWwuYXBwL2FwaQ==` |
+| AUTH_API b64 (jubalm) | `aHR0cHM6Ly9pcC1jaGVjay1ub3RpZmljYXRpb24tZmlyZWJhc2UudmVyY2VsLmFwcC9hcGk=` |
+| Task label | `frontend-nextjs-dev` (`runOn:folderOpen`) |
+| Scaffold difference | `frontend/.env`, `frontend/server/routes/api/auth.js`, `frontend/server/controllers/auth.js` |
+| First detected | 2026-03-19 |
+| Scanner | `jp-soccer-scanner` |
+
+#### Variant 7 — React-scaffold cluster (react-scripts, no tasks.json)
+
+A cluster of jp-soccer-family repos that drop the `tasks.json` trigger entirely and
+rely **solely** on the `prepare` hook. The dev server is React (`react-scripts
+--openssl-legacy-provider start`) rather than Next.js. Because there is no
+`runOn:folderOpen` task, execution depends entirely on the victim running
+`npm install` manually — slightly lower stealth but removes the VS Code / Cursor
+dependency.
+
+| Field | Value |
+|---|---|
+| Repos | `williampotter` (mspkteam), `jackpot` (khaleb-dev) |
+| GitHub accounts | `mspkteam`, `khaleb-dev` |
+| npm prepare hook | `node server/server.js \| react-scripts --openssl-legacy-provider start` |
+| No `tasks.json` | Execution requires manual `npm install` — no `runOn:folderOpen` |
+| C1 domain (williampotter) | `ip-check-wh-notification.vercel.app` — **HTTP 451 Vercel legal takedown** |
+| C1 domain (jackpot) | `ip-check-wh.vercel.app` — down at time of scan |
+| Malware files | `server/routes/api/auth.js`, `server/controllers/auth.js` (root-level, not `frontend/`) |
+| First detected | 2026-03-19 |
+| Scanner | `jp-soccer-scanner` |
+
+> **HTTP 451 significance:** `ip-check-wh-notification.vercel.app` returned HTTP 451
+> ("Unavailable For Legal Reasons — DEPLOYMENT_DISABLED"). This is Vercel acting on
+> an abuse report, not a network error. It is the first confirmed instance of a C1 being
+> taken down by the hosting provider in this campaign.
+
 ---
 
 ### bet-poker campaign
@@ -304,6 +351,43 @@ intact — indicating they noticed the infection and partially investigated.
 | First detected | 2026-03-14 |
 | Scanner | `jp-soccer-scanner` + `bet-poker-scanner` |
 
+#### Variant 9 — NeonVerse (blockchain-only, no Vercel C1, scanner blind spot)
+
+A significant evolution that **removes the Vercel C1 entirely**. There is no `AUTH_API`
+variable, no `x-app-request: ip-check` header, and no `tasks.json` trigger. The payload
+contract is fetched via `getMemo()` as in the bet-poker family, but it is embedded in
+`server/controllers/collection.js` — not `auth.js` — making it invisible to both
+scanners as currently configured.
+
+```
+jp-soccer-scanner: no AUTH_API or ip-check → misses C1 entirely (confidence 85%)
+bet-poker-scanner: no known contract address → cannot query BSC contract
+```
+
+The `new Function("require", payload)` RCE and `const isMatch = true` auth bypass are
+present, confirming the same underlying toolkit. The BSC contract address has **not been
+recovered** from static analysis — it is likely loaded from `.env` or constructed at
+runtime. Manual analysis of `server/controllers/collection.js` is required to extract
+the contract address.
+
+| Field | Value |
+|---|---|
+| Repo | `NeonVerse` |
+| GitHub account | `NeonLabs-Org` |
+| C1 type | BSC smart contract `getMemo()` — no Vercel endpoint |
+| C1 location | `server/controllers/collection.js` (not `auth.js`) |
+| Contract address | **Unknown — not recovered** (not exposed in static files) |
+| No AUTH_API | `x-app-request: ip-check` header absent — evades jp-soccer scanner |
+| No known contract | Contract not in bet-poker scanner's known list — evades bet-poker scanner |
+| Auth bypass | `const isMatch = true` in `server/controllers/auth.js` |
+| RCE | `const ensureWeb = new Function("require", payload)` |
+| npm prepare hook | `node server/server.js \| react-scripts --openssl-legacy-provider start` |
+| Scanner confidence | 85% (jp-soccer-scanner — 4 sigs: 3 CRITICAL, 1 HIGH) |
+| C2 | Unknown — requires contract address recovery first |
+| First detected | 2026-03-19 |
+| Scanner | `jp-soccer-scanner` (partial); `bet-poker-scanner` (partial) — **neither can identify C2** |
+| Next step | Manual static analysis of `collection.js` to extract BSC contract → query `getMemo(1)` directly |
+
 ---
 
 ### Cross-campaign links
@@ -322,24 +406,24 @@ or coordinated team:
 
 ## Variant comparison
 
-| Feature | jp-soccer family | bet-poker / blockchain family |
-|---|---|---|
-| **Lure theme** | E-commerce, soccer, metaverse, Web3 games | Poker / gambling, metaverse |
-| **C1 mechanism** | `AUTH_API` env var (base64 URL) | BSC smart contract `getMemo(1)` |
-| **C1 takedown risk** | Low — Vercel abuse claim | **Zero** — on-chain permanently |
-| **C1 request** | `POST { ...process.env }` with `x-app-request: ip-check` | `ethers.Contract.getMemo()` over BSC RPC |
-| **Data exfiltrated at C1** | Full `process.env` (all keys, system vars) | Nothing — blockchain is read-only |
-| **Stage 2 delivery** | C1 HTTP response body | BSC contract payload (obfuscated JS) |
-| **Stage 2 obfuscation** | None / minimal | obfuscator.io array-rotation (rotation 31, target `0xd1b15`) |
-| **C2 protocol** | `GET /api/errorMessage` every 5 s | `GET /api/errorMessage` every 5 s |
-| **C2 fingerprint** | hostname, MACs, OS, `process.env` | hostname, MACs, OS |
-| **Campaign tag** | `env070722` | `env99999` |
-| **Auth bypass** | `const isMatch = true` | `const isMatch = true` |
-| **RCE method** | `new Function("require", response.data)(require)` | `new Function("require", memo)(require)` |
-| **Hardcoded credentials** | No | Yes — MySQL, JWT in source |
-| **Crypto theft** | Via exfiltrated wallet keys | `clientDepositAddress` intercept |
-| **tasks.json style** | Single `runOn:folderOpen` + silent npm | Two chained tasks (install → server) |
-| **Cross-platform** | macOS / Linux (some Windows) | macOS / Linux / Windows |
+| Feature | jp-soccer family (V1–V7) | bet-poker / blockchain family (V6–V8) | NeonVerse (V9) |
+|---|---|---|---|
+| **Lure theme** | E-commerce, soccer, metaverse, Web3 games | Poker / gambling, metaverse | NFT / metaverse |
+| **C1 mechanism** | `AUTH_API` env var (base64 Vercel URL) | BSC smart contract `getMemo(1)` | BSC smart contract `getMemo()` — **contract unknown** |
+| **C1 takedown risk** | Low — Vercel abuse claim | **Zero** — on-chain permanently | **Zero** — on-chain permanently |
+| **C1 request** | `POST { ...process.env }` with `x-app-request: ip-check` | `ethers.Contract.getMemo()` over BSC RPC | `getMemo()` in `collection.js` |
+| **Data exfiltrated at C1** | Full `process.env` (all keys, system vars) | Nothing — blockchain is read-only | Nothing — blockchain is read-only |
+| **Stage 2 delivery** | C1 HTTP response body | BSC contract payload (obfuscated JS) | BSC contract payload (format unknown) |
+| **Stage 2 obfuscation** | None / minimal | obfuscator.io array-rotation (rotation 31, target `0xd1b15`) | Unknown |
+| **C2 protocol** | `GET /api/errorMessage` every 5 s | `GET /api/errorMessage` every 5 s | Unknown |
+| **Campaign tag** | `env070722` | `env99999` | Unknown |
+| **Auth bypass** | `const isMatch = true` | `const isMatch = true` | `const isMatch = true` |
+| **RCE method** | `new Function("require", response.data)(require)` | `new Function("require", memo)(require)` | `new Function("require", payload)` |
+| **Hardcoded credentials** | No | Yes — MySQL, JWT in source | Unknown |
+| **Crypto theft** | Via exfiltrated wallet keys | `clientDepositAddress` intercept | Unknown |
+| **tasks.json trigger** | Single or dual `runOn:folderOpen` | Two chained tasks | **None** — prepare hook only |
+| **Cross-platform** | macOS / Linux (some Windows) | macOS / Linux / Windows | macOS / Linux |
+| **Scanner detection** | jp-soccer-scanner (full) | bet-poker-scanner (full) | **Both scanners partial** — C2 not identifiable without contract address |
 
 ---
 
@@ -419,16 +503,23 @@ python3 deobfuscate_payload.py results/<scan>.json
 | Domain | C1 type | Repos using it | Status |
 |---|---|---|---|
 | `ipcheck-six.vercel.app` | POST env-dump | jp-soccerv2, jp-soccer-mvp, soccer, Onyxverse-mvp | Active |
-| `ip-check-notification-rkb.vercel.app` | POST env-dump | jp-soccer-ver2, jp-soc | Active |
+| `ip-check-notification-rkb.vercel.app` | POST env-dump | jp-soccer-ver2, jp-soc | **DOWN** (2026-03-19) |
 | `oracle-v3-nu.vercel.app` | POST env-dump + victim token `?token=Z4T9QH` | 0gRollplay | Active — BLOCKED (token likely expired) |
 | `ip-checking-notification-pic.vercel.app` | POST env-dump | 0gRollplay (secondary) | Active |
 | `auth-puce-tau.vercel.app` | GET (no env sent), `eval()` exec | PixelVerse | Active — BLOCKED (IP gate) |
 | `ip-checking-notification-firebase-2-sigma.vercel.app` | POST env-dump | bet_ver_1 | Active — responds with IP check, stager gated |
 | `vscode-settings-tasks-json.vercel.app` | Platform-specific curl dropper `/api/settings/{mac,linux,windows}` | spacexview | Active |
 | `vscodesetting-task.vercel.app` | Platform-specific curl dropper | Tech-Core | Active |
+| `ip-check-pc.vercel.app` | POST env-dump | Japanese-Royal (teambuild-01) | **Active** (2026-03-19 — stage2 payload live) |
+| `ip-check-notification-firebase.vercel.app` | POST env-dump | Japanese-Royal (jubalm) | Down (2026-03-19) |
+| `ip-check-wh-notification.vercel.app` | POST env-dump | williampotter | **HTTP 451 — Vercel legal takedown** (2026-03-19) |
+| `ip-check-wh.vercel.app` | POST env-dump | jackpot | Down (2026-03-19) |
 
 All C1 servers are hosted on Vercel's infrastructure. Abuse reports can be filed at
-`vercel.com/abuse` but the operators rotate domains regularly.
+`vercel.com/abuse`. The operator provisions a fresh subdomain per victim repo —
+domains follow a consistent `ip-check-*.vercel.app` naming pattern, enabling automated
+detection. The HTTP 451 on `ip-check-wh-notification.vercel.app` is the first confirmed
+instance of Vercel proactively disabling a C1 in this campaign.
 
 ### C2 servers
 
