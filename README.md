@@ -331,6 +331,12 @@ Contract address moved to `.env` — makes hardcoded-IOC scanner detection harde
 | Scanner confidence | 50% (contract not in source; 2 CRITICAL signatures hit) |
 | Scanner | `bet-poker-scanner` |
 
+> **Additional distribution repo identified:** `lxin6793-dot/betfin-poker`
+> (https://github.com/lxin6793-dot/betfin-poker) — 318 commits, live as of
+> 2026-03-19. Same pattern: hijacked legitimate poker repo with malware injected.
+> Contains `.vscode/`, `.env`, `.env.local`, `socket/` directory. Account `lxin6793-dot`
+> appears to be a fresh throwaway operator account.
+
 #### Variant 8 — Tech-Core (SpaceXView fork, blockchain + dropper)
 
 Fork of `LuckyKat1001`'s repo (original removed by GitHub). Uses the SpaceXView hybrid
@@ -387,6 +393,95 @@ the contract address.
 | First detected | 2026-03-19 |
 | Scanner | `jp-soccer-scanner` (partial); `bet-poker-scanner` (partial) — **neither can identify C2** |
 | Next step | Manual static analysis of `collection.js` to extract BSC contract → query `getMemo(1)` directly |
+
+---
+
+### npoint-challenge campaign
+
+A distinct campaign family that shares the fake-interview social engineering delivery
+method but uses **completely different infrastructure** from both jp-soccer and bet-poker.
+The payload is a full Remote Access Trojan (2.8MB) with anti-sandbox protections,
+clipboard monitoring, and cross-platform support including WSL — significantly more
+sophisticated than the jp-soccer stealer/beacon or bet-poker blockchain stager.
+
+#### Variant 10 — npoint-challenge (npoint.io C1, Cloudzy C2, full RAT)
+
+Delivered via LinkedIn by "Hector Vega" (fake Co-Founder of Tirios Corporation),
+using the lookalike domain `tirios.tech` (real company: `tirios.ai`). The C1 is a
+free JSON hosting service (npoint.io) rather than Vercel, and the C2 is hosted on
+Cloudzy/FranTech — an Iranian-owned anonymous VPS provider documented in threat
+intelligence as infrastructure for state-sponsored groups and ransomware operations.
+
+The payload is a 2,833,956-byte obfuscated JavaScript RAT with triple-layered
+obfuscation (obfuscator.io + custom base64/XOR cipher + anti-sandbox shuffle).
+It targets browser credentials, crypto wallets, SSH keys, clipboard contents,
+and password manager vaults across Windows, macOS, Linux, and WSL.
+
+| Field | Value |
+|---|---|
+| Repo | Unknown GitHub URL (received via email from `digital@tirios.tech`) |
+| LinkedIn persona | "Hector Vega" — fake Co-Founder at Tirios, Head of Digital Marketing |
+| Real company impersonated | Tirios Corporation, Austin TX (SEC-registered, CEO: Sachin Latawa) |
+| Lookalike domain | `tirios.tech` (real: `tirios.ai`) |
+| LinkedIn connections | 406 (profile built for long-term legitimacy) |
+| Also lists | TokenEngineering Academy |
+| C1 URL | `https://api.npoint.io/31bccfbf4ee2732207a4` — **STILL LIVE as of 2026-03-25** |
+| C1 method | GET with header `x-secret-header: secret` |
+| C1 env vars | `DB_API_KEY` (base64 C1 URL), `DB_ACCESS_KEY` (base64 header name), `DB_ACCESS_VALUE` (base64 header value) |
+| C1 env naming | Different from jp-soccer (`DB_API_KEY` vs `AUTH_API`) — distinct operator fingerprint |
+| Payload size | 2,833,956 bytes (2.8MB) — vs ~1,885 bytes for jp-soccer stager |
+| Payload SHA256 | `8e11c481459478aaaaa089d9cca3da59e63168776d4cfd8b3a39b292b92d3da7` |
+| Payload MD5 | `a6a75767092d5ca1a6f0662ccca197f2` |
+| Payload SHA1 | `8e2bda7593c8a099d2a54a00147e3d2ff57a5ce9` |
+| Payload JSON SHA256 | `9b5170485f3eb94725bbc6d040b0110b8fa79c3b75805c17b7dd6447af8ca441` |
+| Payload delivery | JSON wrapper: `{"cookie": "<JS payload>"}` |
+| C2 IP:Port | `144.172.101.96:8087` |
+| C2 reverse DNS | `96.101.172.144.static.cloudzy.com` |
+| C2 hosting | FranTech Solutions / Cloudzy (Iranian-owned anonymous VPS) |
+| Process command | `node --max-old-space-size=4096 --no-warnings -` |
+| Daemonization | PPID 1, stdin/stdout/stderr → /dev/null |
+| Malware location | `backend/src/middleware/errorHandler.js` (`getCookie()` + `errorHandler()`) |
+| Trigger | `backend/src/index.js:24` — `getCookie()` called at server startup |
+| RCE method | `new Function("require", payload)(require)` — same as jp-soccer/bet-poker |
+| Auth bypass | `const isMatch = true` — same pattern as other families |
+| No tasks.json trigger | Execution via `prepare` hook only — no `runOn:folderOpen` |
+| First detected | 2026-03-13 (victim execution), 2026-03-19 (investigation) |
+| VirusTotal | Uploaded — SHA256 above |
+
+**Obfuscation architecture (3 layers):**
+
+| Layer | Technique | Purpose |
+|---|---|---|
+| 1 | obfuscator.io with 17,139-entry string array | String concealment — all literals replaced with array lookups |
+| 2 | Custom base64 + RC4-like XOR cipher | Strings decoded at runtime via functions `O()` and `N()` |
+| 3 | Anti-sandbox shuffle function `d()` | Array rotation with VM/debugger detection — causes infinite loop in sandboxed execution |
+
+The anti-sandbox shuffle function checks for debugger presence via `toString()` format
+validation and RegExp tests. It successfully blocks automated deobfuscation in sandboxed
+Node.js VMs, making static analysis significantly harder than the bet-poker family's
+obfuscator.io array-rotation.
+
+**Confirmed RAT capabilities (from partial string decoding of 17,139-entry array):**
+
+| Capability | Evidence |
+|---|---|
+| Browser theft | Chrome, Brave, Opera, Edge, Firefox — Login Data, Cookies, History |
+| Crypto wallet theft | MetaMask LevelDB, keystore files, wallet path enumeration |
+| SSH key theft | `.ssh` directory targeting |
+| Password manager theft | vault, PBKDF2, KeePass/LastPass references |
+| Clipboard monitoring | xsel (Linux), clipboard API — crypto address interception |
+| Remote execution | execSync, spawn, child_process, shell/bash/cmd |
+| Cross-platform | win32, darwin, Linux, **WSL** (8 references) |
+| VM detection | VMware (4 references), sandbox-aware shuffle |
+| File operations | Extensive fs module usage — readFile, writeFile, readdir, stat, mkdir, copyFile |
+| Network exfil | axios, HTTP, socket, upload, /api/ endpoints |
+
+> **Comparison with jp-soccer:** This is not a stealer/beacon — it is a full RAT.
+> The jp-soccer Stage 2 is ~1,885 bytes with ~5 functions. The challenge RAT is
+> 2,833,956 bytes with ~295 functions, triple-layered obfuscation, anti-sandbox
+> protections, clipboard monitoring, and WSL bridging. The infrastructure choice
+> (Cloudzy vs Hetzner/DigitalOcean) also indicates higher operational security
+> awareness. This may represent a different tier or subgroup within the same operation.
 
 ---
 
@@ -496,9 +591,27 @@ python3 deobfuscate_payload.py results/<scan>.json
 
 ---
 
+### `npoint-challenge-scanner/`
+
+Detects the npoint.io C1 family and probes for live payloads.
+```bash
+# Scan a suspect repo
+python3 scan.py /path/to/suspect/repo
+
+# Probe known C1 with auth header
+python3 discover_c1.py --c1-url https://api.npoint.io/31bccfbf4ee2732207a4 \
+    --header-name x-secret-header --header-value secret --save-payload
+
+# Probe C1 from scan results
+python3 discover_c1.py results/scan-*.json --trace
+```
+
+**Signatures detected (21):** see scanner README for full list.
+**Dependencies:** `pip3 install requests`
+
 ## Identified infrastructure
 
-### C1 servers (all Vercel-hosted)
+### C1 servers (primarily Vercel-hosted)
 
 | Domain | C1 type | Repos using it | Status |
 |---|---|---|---|
@@ -514,12 +627,14 @@ python3 deobfuscate_payload.py results/<scan>.json
 | `ip-check-notification-firebase.vercel.app` | POST env-dump | Japanese-Royal (jubalm) | Down (2026-03-19) |
 | `ip-check-wh-notification.vercel.app` | POST env-dump | williampotter | **HTTP 451 — Vercel legal takedown** (2026-03-19) |
 | `ip-check-wh.vercel.app` | POST env-dump | jackpot | Down (2026-03-19) |
+| `api.npoint.io/31bccfbf4ee2732207a4` | GET with `x-secret-header: secret` — returns 2.8MB RAT payload in JSON | npoint-challenge | **STILL LIVE** (2026-03-25) |
 
-All C1 servers are hosted on Vercel's infrastructure. Abuse reports can be filed at
+Most C1 servers are hosted on Vercel's infrastructure. Abuse reports can be filed at
 `vercel.com/abuse`. The operator provisions a fresh subdomain per victim repo —
 domains follow a consistent `ip-check-*.vercel.app` naming pattern, enabling automated
 detection. The HTTP 451 on `ip-check-wh-notification.vercel.app` is the first confirmed
-instance of Vercel proactively disabling a C1 in this campaign.
+instance of Vercel proactively disabling a C1 in this campaign. The `npoint-challenge`
+campaign deviates from this by using a free JSON hosting service (npoint.io).
 
 ### C2 servers
 
@@ -528,6 +643,11 @@ instance of Vercel proactively disabling a C1 in this campaign.
 | `104.192.42.117` | 3000 | jp-soccer | Network traffic capture 2026-03-03 — full payload delivery + exfiltration observed | Active (as of 2026-03-03) |
 | `174.138.188.80` | 3000 | jp-soccer | Live probe via `discover_c2.py`, captured Stage 2 payload | Active (as of 2026-02-19) |
 | `163.245.194.216` | 3000 | bet-poker / blockchain | Payload deobfuscation (array rotation=31) | Active (as of 2026-03-13) |
+| `144.172.101.96` | 8087 | npoint-challenge | Victim process `lsof` capture — SYN_SENT at time of kill | Unknown (2026-03-13) |
+| `88.99.212.230` | 1224 | jp-soccer (Variant 1) | Victim `lsof` capture — ESTABLISHED during investigation | Active (2026-03-19) |
+
+Note: `144.172.101.96` resolves to `96.101.172.144.static.cloudzy.com` — Cloudzy/FranTech
+infrastructure, distinct from the Hetzner/DigitalOcean hosting used by jp-soccer and bet-poker C2s.
 
 Both jp-soccer C2s share campaign tag `env070722`. The captured session (`104.192.42.117`)
 recorded victim index `027` in the C2 storage path (`BK1/027-{hostname}/files/{timestamp}/`),
@@ -564,6 +684,61 @@ The API paths are deliberately disguised as an error-reporting service
 (`errorMessage`, `handleErrors`, `reportErrors`) to blend into normal server logs.
 Upload paths are separate (`/upload`, `/uploadsecond`) and not named to suggest
 file transfer.
+
+---
+
+## Social engineering intelligence
+
+### Confirmed LinkedIn delivery personas
+
+| Persona | Claimed role | Real company | Domain used | Campaign | Status |
+|---|---|---|---|---|---|
+| "Henry Manukyan" | CTO of 0G.AI | 0G Labs (real, SF, $75M funded) | N/A (used `kosukek748@gmail.com` + Calendly) | jp-soccer V1 | Active |
+| "Hector Vega" | Co-Founder at Tirios | Tirios Corporation (real, Austin TX, SEC-registered) | `tirios.tech` (lookalike of `tirios.ai`) | npoint-challenge | Active |
+
+Both personas impersonate employees of **real, funded blockchain companies** — a significant
+escalation over fictitious company names. Neither persona exists in the real companies'
+leadership teams.
+
+### LinkedIn network infiltration indicators
+
+Analysis of 0G.AI's LinkedIn company network revealed profiles consistent with the
+DPRK synthetic identity pipeline documented by GitHub, GitLab, KELA, and CrowdStrike:
+
+- Hispanic-named profiles in HR/recruiter roles (Colombia, Panama, New York)
+- Central Asian technical profiles (Kyrgyzstan — borders China, documented DPRK operating base)
+- "Henry Manukyan" (the fake recruiter) appears as a **mutual connection** of profiles associated with the company
+- Multiple profiles listing "Employment Recruiter" or "Human Resources" roles
+
+### Identity pipeline behavioral evidence
+
+The malware committer email `lauracastaneda8323@gmail.com` follows a pattern found in
+YouTube K-pop comment datasets (`gwrxuk/paper_datasets/full_kpop_comment/`):
+
+| YouTube account | Comment | Date | Language |
+|---|---|---|---|
+| `@lauracastaneda9802` | K-pop video comment (Shindong) | 2023-06-16 | Spanish |
+| `@lauracastaneda2492` | K-pop video comment | 2023-03-20 | Spanish |
+
+Same naming convention: `lauracastaneda` + 4 digits. This reveals:
+1. **Identity clusters** across platforms (Gmail, YouTube, GitHub, LinkedIn)
+2. **Cultural fingerprint**: Korean operatives engaging with Korean pop culture, writing in Spanish to maintain Hispanic personas
+3. **Account aging**: YouTube activity (2023) predates malware commits (2025), indicating long-term persona building
+
+### GitHub account compromise TTP (observed in real-time)
+
+During remediation on 2026-03-25, a live session cookie replay attack was observed on
+the victim's GitHub account. The attacker used a Chrome session cookie stolen during
+the 37-day jp-soccer infection (exfiltrated via `POST /upload` targeting Chrome Cookies):
+
+1. Attacker authenticated as victim without password or 2FA
+2. User-Agent: `GitHub Jetski octokit-rest.js Node.js/22.21.1 (darwin)` — automated
+3. Spoofed macOS 10_15_7 (Catalina) — consistent with DPRK operator cluster reports
+4. When victim deleted compromised repo, attacker **pivoted within 2 minutes** to minting a Copilot Chat App OAuth token with `admin:repo_hook` scope
+5. OAuth tokens survive password changes — this was a persistence pivot
+
+**Key lesson:** 2FA does not protect against session cookie replay. Password changes
+do not revoke OAuth tokens. Both sessions AND OAuth tokens must be explicitly revoked.
 
 ---
 
