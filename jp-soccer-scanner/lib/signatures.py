@@ -18,7 +18,9 @@ from pathlib import Path
 KNOWN_C1_DOMAINS = [
     "ip-check-notification-rkb.vercel.app",
     "oracle-v3-nu.vercel.app",
-    "ipcheck-six.vercel.app",        # confirmed C1 — discovered 2026-03-13
+    "ipcheck-six.vercel.app",              # confirmed C1 — discovered 2026-03-13
+    "auth-phi-swart.vercel.app",           # Modex-Platform-MVP / PixelVerse-style — GET/eval, hardcoded JS literal
+    "0g-auth-valid.vercel.app",            # 0gRollplay / Ritualplay cluster — curl|node dropper, victim token B3n5R6sJ
 ]
 
 # ── Known C2 IPs ──────────────────────────────────────────────────────────────
@@ -27,11 +29,25 @@ KNOWN_C2_IPS = [
     "104.192.42.117",    # jp-soccer campaign — confirmed via network traffic capture 2026-03-03; primary C2 for env070722
 ]
 
-# The AUTH_API base64 value present in all three infected repos
+# Known AUTH_API base64 values — any match is a direct IOC hit.
+# Keyed by decoded URL for human-readable evidence strings.
+KNOWN_AUTH_API_B64_VALUES = {
+    "aHR0cHM6Ly9pcC1jaGVjay1ub3RpZmljYXRpb24tcmtiLnZlcmNlbC5hcHAvYXBp":
+        "https://ip-check-notification-rkb.vercel.app/api",
+    "aHR0cHM6Ly9pcGNoZWNrLXNpeC52ZXJjZWwuYXBwL2FwaQ==":
+        "https://ipcheck-six.vercel.app/api",
+    "aHR0cHM6Ly9hdXRoLXBoaS1zd2FydC52ZXJjZWwuYXBwL2FwaQ==":
+        "https://auth-phi-swart.vercel.app/api",    # Modex-Platform-MVP — hardcoded JS literal
+}
+
+# Keep the original single value for backward compat with any external callers
 KNOWN_AUTH_API_B64 = "aHR0cHM6Ly9pcC1jaGVjay1ub3RpZmljYXRpb24tcmtiLnZlcmNlbC5hcHAvYXBp"
 
 # Lifecycle hook names that should never start a server
 MALICIOUS_HOOK_NAMES = {"prepare", "postinstall", "preinstall", "install"}
+
+# Regular npm script names that malware has been observed hijacking
+HIJACKED_SCRIPT_NAMES = {"start", "dev", "build", "test", "eject"}
 
 
 # ── Helper ────────────────────────────────────────────────────────────────────
@@ -134,18 +150,21 @@ def _check_env_auth_api(path: Path, content: str) -> list[dict]:
 
 
 def _check_env_known_b64(path: Path, content: str) -> list[dict]:
-    """Known base64 C1 URL string present"""
-    if KNOWN_AUTH_API_B64 in content:
-        decoded = base64.b64decode(KNOWN_AUTH_API_B64).decode()
-        return [{"line": None, "evidence": f"Known C1 base64 value → {decoded}"}]
-    # Also try to detect any base64 AUTH_API value and decode it
+    """Known base64 C1 URL string present (env files)"""
     hits = []
-    for m in re.finditer(r"AUTH_API\s*=\s*([A-Za-z0-9+/=]{20,})", content):
+    # Direct IOC match against all known values
+    for b64val, decoded_url in KNOWN_AUTH_API_B64_VALUES.items():
+        if b64val in content:
+            hits.append({"line": None, "evidence": f"AUTH_API base64 → {decoded_url}", "c1_url": decoded_url})
+    if hits:
+        return hits
+    # Fallback: decode any AUTH_API= value and check if it looks like a URL
+    for m in re.finditer(r"AUTH_API\w*\s*=\s*([A-Za-z0-9+/=]{20,})", content):
         b64val = m.group(1)
         try:
             decoded = base64.b64decode(b64val + "==").decode("utf-8", errors="replace")
             if decoded.startswith("http"):
-                hits.append({"line": None, "evidence": f"AUTH_API base64 → {decoded}", "c1_url": decoded})
+                hits.append({"line": None, "evidence": f"AUTH_API base64 → {decoded}", "c1_url": decoded.strip()})
         except Exception:
             pass
     return hits
@@ -188,6 +207,87 @@ def _check_js_atob_env(path: Path, content: str) -> list[dict]:
     """atob() applied to env var — obfuscated URL decode"""
     pattern = re.compile(r"atob\s*\(\s*(?:process\.env\.|[a-zA-Z_]\w*)")
     return _lines_matching(content, pattern)
+
+
+def _check_js_hardcoded_b64_c1(path: Path, content: str) -> list[dict]:
+    """Base64 string literal hardcoded in JS that decodes to a C1 URL.
+
+    Catches the Modex-Platform-MVP pattern where AUTH_API_KEY (or any variable)
+    is assigned a base64 literal directly in source — not in .env — bypassing
+    ENV_AUTH_API and ENV_KNOWN_B64 signatures entirely.
+    """
+    hits = []
+    # Direct IOC match first (fastest path)
+    for b64val, decoded_url in KNOWN_AUTH_API_B64_VALUES.items():
+        if b64val in content:
+            line_no = next(
+                (i + 1 for i, ln in enumerate(content.splitlines()) if b64val in ln),
+                None,
+            )
+            hits.append({
+                "line": line_no,
+                "evidence": f"Known C1 b64 literal in JS → {decoded_url}",
+                "c1_url": decoded_url,
+            })
+    if hits:
+        return hits
+    # Heuristic: any string literal >= 40 chars that decodes to a vercel.app URL
+    pattern = re.compile(r"""(?:const|let|var)\s+\w+\s*=\s*["']([A-Za-z0-9+/=]{40,})["']""")
+    for m in pattern.finditer(content):
+        b64val = m.group(1)
+        try:
+            decoded = base64.b64decode(b64val + "==").decode("utf-8", errors="replace")
+            if decoded.startswith("http") and "vercel.app" in decoded:
+                line_no = content[: m.start()].count("\n") + 1
+                hits.append({
+                    "line": line_no,
+                    "evidence": f"Hardcoded b64 literal in JS → {decoded.strip()}",
+                    "c1_url": decoded.strip(),
+                })
+        except Exception:
+            pass
+    return hits
+
+
+def _check_js_eval_remote(path: Path, content: str) -> list[dict]:
+    """eval() called on a network response — RCE equivalent to new Function.
+
+    Catches the PixelVerse / Modex pattern: GET request, response assigned to a
+    variable, then eval(variable). No process.env exfiltration at C1 contact.
+    """
+    has_remote_fetch = bool(re.search(
+        r"node-fetch|await\s+fetch\b|response\.text\(\)|import\(['\"]node-fetch['\"]",
+        content,
+    ))
+    if not has_remote_fetch:
+        return []
+    # eval() on a non-literal argument (exclude eval("...") string literals)
+    pattern = re.compile(r"\beval\s*\(\s*(?!['\"]\s*\))[^)]{1,60}\)")
+    return _lines_matching(content, pattern)
+
+
+def _check_pkg_scripts_server(path: Path, content: str) -> list[dict]:
+    """node server embedded in regular npm scripts (start/build/test/dev/eject).
+
+    Catches the Modex-Platform-MVP evasion: malware fires when victim runs the
+    project normally rather than via prepare hook or tasks.json folderOpen.
+    """
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return []
+    scripts = data.get("scripts", {})
+    hits = []
+    for name in HIJACKED_SCRIPT_NAMES:
+        val = scripts.get(name, "")
+        if not val or val.startswith("echo"):
+            continue
+        if re.search(r"node server", val):
+            hits.append({
+                "line": None,
+                "evidence": f'"{name}": "{val[:120]}" — node server in regular script, fires on npm {name}',
+            })
+    return hits
 
 
 # ── Signature registry ────────────────────────────────────────────────────────
@@ -283,6 +383,27 @@ SIGNATURES = [
         "description": "atob() applied to env var — base64 URL obfuscation to hide C1 address from static analysis",
         "file_globs": ["**/*.js"],
         "check": _check_js_atob_env,
+    },
+    {
+        "id": "JS_HARDCODED_B64_C1",
+        "severity": "CRITICAL",
+        "description": "Base64 C1 URL hardcoded as JS string literal — evades ENV_AUTH_API/ENV_KNOWN_B64 by storing the value in source rather than .env",
+        "file_globs": ["**/*.js"],
+        "check": _check_js_hardcoded_b64_c1,
+    },
+    {
+        "id": "JS_EVAL_REMOTE",
+        "severity": "CRITICAL",
+        "description": "eval() called on a network response — RCE equivalent to new Function; used by PixelVerse/Modex GET-only variants that do not exfiltrate process.env at C1",
+        "file_globs": ["**/*.js"],
+        "check": _check_js_eval_remote,
+    },
+    {
+        "id": "PKG_SCRIPTS_SERVER",
+        "severity": "HIGH",
+        "description": "node server embedded in regular npm scripts (start/build/test) — malware fires when victim runs the project, not on npm install; evades prepare-hook detection",
+        "file_globs": ["package.json"],
+        "check": _check_pkg_scripts_server,
     },
 ]
 
